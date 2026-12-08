@@ -1,7 +1,7 @@
 """Build the GPSS World models and experiment manifest for UIR 3, part 1."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 from itertools import product
 from pathlib import Path
@@ -14,6 +14,9 @@ OUT = LAB / "out" / "part1"
 TRACE_SOURCE = LAB.parent / "Лабораторная 1/Вариант/Вариант_207.csv"
 CHECKPOINTS = (10, 50, 100, 200, 300, 600, 1200, 2500, 5000, 10000)
 OBSERVATIONS = 120000
+REVIEW_CHECKPOINTS = (*CHECKPOINTS, 20000, 40000, 80000, 120000, 160000, 240000)
+PRECISION_LENGTHS = (30000, 60000, OBSERVATIONS, 240000)
+REVIEW_BUFFER_CAPACITIES = {0.50: (17, 18, 19), 0.90: (97, 98, 99, 100)}
 CORE_LOADS = (0.50, 0.75, 0.95, 0.99)
 H2_P, H2_M1, H2_M2 = 0.2319, 44.3201, 1.6122
 random_sequence = random.Random(20261123)
@@ -55,6 +58,28 @@ def load_trace() -> tuple[list[float], list[float]]:
 
 def load_code(value: float) -> str:
     return f"{round(value * 100):03d}"
+
+
+def trace_with_original_precision() -> list[float]:
+    """Preserve the shape of the assigned trace and the mean used in UIR 1."""
+    uir1, original = load_trace()
+    factor = mean(uir1) / mean(original)
+    return [value * factor for value in original]
+
+
+def review_experiments(cases: list[Experiment]) -> list[Experiment]:
+    result = [
+        replace(case, checkpoints=REVIEW_CHECKPOINTS, warmup=REVIEW_CHECKPOINTS[-1], replicates=5)
+        for case in cases if case.family in {"flow", "transient", "transient_gap"}
+    ]
+    for case in cases:
+        if case.family == "buffer" and case.waiting_places == (256, 256):
+            for capacity in REVIEW_BUFFER_CAPACITIES[case.offered_load]:
+                result.append(replace(
+                    case, name=f"buffer_{load_code(case.offered_load)}_{capacity:03d}",
+                    waiting_places=(capacity, capacity), replicates=3,
+                ))
+    return result
 
 
 def make_experiments(trace_mean: float) -> list[Experiment]:
@@ -201,10 +226,11 @@ def main() -> None:
     trace, original = load_trace()
     trace_mean = mean(trace)
     cases = make_experiments(trace_mean)
+    corrected_trace = trace_with_original_precision()
     MODELS.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
     for case in cases:
-        (MODELS / f"{case.name}.gpss").write_text(create_model(case, trace), encoding="ascii", newline="\r\n")
+        (MODELS / f"{case.name}.gpss").write_text(create_model(case, corrected_trace), encoding="ascii", newline="\r\n")
     manifest = {
         "trace": {
             "variant": 207,
@@ -213,6 +239,7 @@ def main() -> None:
             "uir1_cv": stdev(trace) / trace_mean,
             "decimal_mean": mean(original),
             "decimal_cv": stdev(original) / mean(original),
+            "applied_scale": trace_mean / mean(original),
         },
         "seeds": SEEDS,
         "experiments": [asdict(case) for case in cases],

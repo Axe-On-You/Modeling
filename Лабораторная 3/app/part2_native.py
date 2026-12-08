@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict
 import argparse
 from pathlib import Path
-from math import isclose
+from math import exp, isclose, sqrt
 
 from native_campaign import HEADER_2
 from native_metrics import campaign_rows, count, number
@@ -37,6 +37,38 @@ def native_histogram(distribution, network):
         histogram(ax, distribution[name], step, title)
     fig.savefig(OUT / f"gpss_{network}_histograms.pdf", bbox_inches="tight", pad_inches=.06)
     plt.close(fig)
+
+
+def waiting_fit(metrics, bins, scope):
+    count = sum(n for _, _, n in bins)
+    zeros = sum(n for _, upper, n in bins if upper == 0)
+    positive = 1 - zeros / count
+    average = metrics["waiting" + scope] / positive
+    cv = sqrt(max(0, positive * (1 + metrics["waiting_cv" + scope] ** 2) - 1))
+    if cv > 1.15:
+        weight = (1 - sqrt((cv**2 - 1) / (cv**2 + 1))) / 2
+        phases = ((weight, average / (2 * weight)), (1 - weight, average / (2 * (1 - weight))))
+        law = r"\(H_2\)"
+    else:
+        phases = ((1, average),)
+        law = "Экспоненциальный"
+    cumulative = 0
+    gap = 0
+    for _, upper, n in bins:
+        if upper == 0 or upper is None:
+            continue
+        cumulative += n
+        theoretical = sum(weight * (1 - exp(-upper / scale)) for weight, scale in phases)
+        gap = max(gap, abs(cumulative / (count - zeros) - theoretical))
+    return law, (100 * zeros / count, average, cv, 100 * gap)
+
+
+def write_waiting_fits(fits, output):
+    rows = []
+    for case, scope, (law, values) in fits:
+        numeric = [f"{value:.2f}".replace(".", ",") for value in values]
+        rows.append(" & ".join([case, scope, *numeric[:3], law, numeric[3]]) + r" \\")
+    (output / "waiting_fit_rows.tex").write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
 def parse_campaign(path_list, cases):
@@ -78,6 +110,7 @@ def run(raw, campaigns=()):
                                              for law in ("exp", "erl", "h2")})
     observations = parse_campaign(campaigns, {case.name: case for case in scenarios})
     histograms = {}
+    fits = []
     for case in scenarios:
         folder = raw / case.name
         if not folder.is_dir():
@@ -91,7 +124,11 @@ def run(raw, campaigns=()):
             metrics, distribution = parse_report(path)
             distributions.append(distribution)
             if rep == 1 and case.name in (f"closed_m{threshold:02d}", "open_rho90"):
-                native_histogram(distribution, "closed" if case.population else "open")
+                closed = bool(case.population)
+                native_histogram(distribution, "closed" if closed else "open")
+                label = "Замкнутая" if closed else "Разомкнутая"
+                fits.append((label, "Сеть", waiting_fit(metrics, distribution["wait"], "")))
+                fits.append((label, "У2", waiting_fit(metrics, distribution["wait_u2"], "_u2")))
             if rep not in have_repeats:
                 values.append({"replication": rep, **asdict(case), **metrics})
         if values:
@@ -107,6 +144,8 @@ def run(raw, campaigns=()):
     write_csv(OUT / "gpss_metrics.csv", ({"group": name, **values} for name, values in summary.items()))
     figure_dir = OUT / "gpss"
     figure_dir.mkdir(parents=True, exist_ok=True)
+    if fits:
+        write_waiting_fits(fits, figure_dir)
     draw(summary, histograms, figure_dir, threshold)
     theoretical = compare_theory(summary)
     if theoretical:

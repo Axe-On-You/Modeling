@@ -65,6 +65,19 @@ def fixed_load_stability_rows(stability):
                 checkpoint(stability[f"transient_gap_{code}"])) for code, label in loads]
 
 
+def precision_rows(precision):
+    rows = []
+    for code, load in (("050", "0,50"), ("075", "0,75"), ("095", "0,95"), ("099", "0,99")):
+        cells = []
+        for law, _ in FLOW_NAMES[:3]:
+            record = precision[f"flow_{law}_{code}"]
+            observed = record["observations"]["120000"]
+            wait_error = 100 * observed["wait"]["ci95_halfwidth"] / observed["wait"]["mean"]
+            cells.extend((checkpoint(record["minimum_observed"]), decimal(wait_error)))
+        rows.append(row(load, *cells))
+    return rows
+
+
 def buffer_rows(cases):
     lines = []
     for load in (0.50, 0.90):
@@ -79,7 +92,7 @@ def buffer_rows(cases):
                 continue
             lines.append(row(decimal(load), str(capacity),
                              integer(case["metrics"]["observed_lost"]),
-                             decimal(100 * value(case, "loss_probability"), 3),
+                             decimal(100 * value(case, "loss_probability"), 4),
                              decimal(value(case, "wait")), decimal(value(case, "stay"))))
     return lines
 
@@ -134,6 +147,8 @@ def main():
         "controls": control_rows(cases),
         "variation": variation_rows(cases),
     }
+    if data.get("precision"):
+        tables["precision"] = precision_rows(data["precision"])
     folder = OUT / "gpss"
     folder.mkdir(exist_ok=True)
     for name, lines in tables.items():

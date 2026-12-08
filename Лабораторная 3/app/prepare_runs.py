@@ -9,16 +9,17 @@ import shutil
 from statistics import mean
 
 from gpss_runner import TEMPLATE, REPORT_NAME, report_text, validate_report
-from part1_models import SEEDS, load_trace, make_experiments, create_model
+from part1_models import SEEDS, create_model, load_trace, make_experiments, trace_with_original_precision
 from part2 import CAPACITY, ROOT, canonical_scenarios, closed_metrics, paired_scenarios, render_model
 
 
 def programs(part, replications):
     if part == "part1":
         trace, _ = load_trace()
+        corrected_trace = trace_with_original_precision()
         for case in make_experiments(mean(trace)):
             for rep in range(1, min(replications, case.replicates)+1):
-                yield case.name, rep, create_model(case, trace, replication=rep)
+                yield case.name, rep, create_model(case, corrected_trace, replication=rep)
         return
 
     cases, threshold = canonical_scenarios()

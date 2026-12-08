@@ -1,8 +1,10 @@
 """Create figures for the system experiments from exported measurements."""
 import argparse
+from collections import defaultdict
 import csv
 import json
 from pathlib import Path
+from statistics import mean
 
 import matplotlib
 matplotlib.use("Agg")
@@ -61,9 +63,12 @@ def flows(experiments, family, identifier, output):
 
 
 def buffers(experiments, output):
-    capacities = (0, 1, 2, 4, 8, 16, 32, 64, 128, 256)
     fig, axes = plt.subplots(1, 3, figsize=(10.25, 3.25), layout="constrained")
     for load, color in zip((50, 90), COLORS):
+        capacities = sorted(case["parameters"]["waiting_places"][0]
+                            for case in experiments.values()
+                            if case["parameters"]["family"] == "buffer"
+                            and round(100 * case["parameters"]["offered_load"]) == load)
         pairs = available_points(experiments, capacities,
                                  [f"buffer_{load:03d}_{b:03d}" for b in capacities])
         if not pairs:
@@ -108,13 +113,17 @@ def transient(experiments, source, output):
     fig, axes = plt.subplots(1, 2, figsize=(8.8, 3.35), layout="constrained")
     for case, label, color in zip(("flow_exp_075", "flow_trace_075", "flow_h2_075"),
                               ("Простейший", "Трасса", "$H_2$"), COLORS):
-        selected = [r for r in data if r["case"] == case]
-        if not selected or case not in experiments:
+        grouped = defaultdict(list)
+        for row in data:
+            if row["case"] == case:
+                grouped[int(row["checkpoint"])].append(row)
+        if not grouped or case not in experiments:
             continue
-        x = [int(r["checkpoint"]) for r in selected]
+        x = sorted(grouped)
         for ax, (metric, title, scale) in zip(axes, (("loss_probability", "Накопленная доля потерь, %", 100),
                                                 ("wait", "Накопленное среднее ожидание, с", 1))):
-            ax.plot(x, [float(r[metric])*scale for r in selected], "o-", ms=3.5, color=color, label=label)
+            averages = [mean(float(row[metric]) for row in grouped[n]) * scale for n in x]
+            ax.plot(x, averages, "o-", ms=3.5, color=color, label=label)
             ax.axhline(experiments[case]["metrics"][metric]["mean"]*scale, color=color, linestyle=":", lw=1)
             ax.set(xscale="log", xlabel="Число завершений и отказов", ylabel=title)
     finish(fig, axes[0], "transition", output)

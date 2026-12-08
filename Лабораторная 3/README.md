@@ -24,16 +24,23 @@
 
 ## GPSS World
 
-Для контрольных опытов можно открыть `models/part1/System33.gps` или `models/part2/ClosedM3.gps` и выполнить **Command → Create Simulation**. Для системы 33 в журнале симуляции последовательно выполните команды `START 10000,NP`, `RESET` и `START 120000` через **Command → Custom**. Замкнутая модель содержит команды запуска в исходнике. Контрольные отчёты лежат в `out/part1/raw/baseline/` и `out/part2/raw/`, снимки показаны в разделе «Работа с моделями в GPSS World».
+Для контрольных опытов можно открыть `models/part1/System33.gps` или `models/part2/ClosedM3.gps` и выполнить **Command → Create Simulation**. Для системы 33 в журнале симуляции последовательно выполните команды `START 10000,NP`, `RESET` и `START 120000` через **Command → Custom**. Замкнутая модель содержит команды запуска в исходнике. Контрольные отчёты лежат в `out/part1/raw/baseline/` и `out/part2/raw/`, снимки приведены в подразделах «Прогоны СМО в GPSS World» и «Прогоны СеМО в GPSS World».
 
 Для повторения параметрических серий из корня УИР 3 подготовьте модели в новые рабочие каталоги.
 
 ```bash
 python app/native_campaign.py part1 gp_runs_p1
+python app/native_campaign.py part1-review gp_runs_review
 python app/native_campaign.py part2 gp_runs_p2
 ```
 
 Для каждого созданного `.gps` выполните **Command → Create Simulation**. После сообщения `Ready` и регистрации процедуры `RunCampaign` выполните `CONDUCT RunCampaign()` через **Command → Custom**. Журнал покажет `Experiment ended`, а рядом с моделью появится `native_results.csv` с последней строкой `COMPLETED`. Для парной серии используйте выгрузку основной серии сети, чтобы подобрать интенсивность поступления по измеренной производительности замкнутой сети.
+
+Для первой части выгрузки основной серии хранятся в `out/part1/raw/campaign/`.
+Дополнительная серия `part1-review` использует интервалы трассы с дробными
+частями, масштабированные к среднему из УИР 1. Её выгрузка
+`out/part1/raw/review.csv` обновляет результаты прогонов с разными потоками,
+добавляет точки перехода, измерения точности и проверки соседних ёмкостей.
 
 ```bash
 python app/native_campaign.py part2 gp_runs_paired --warmup 100000 --duration 800000 \

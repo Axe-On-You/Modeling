@@ -11,7 +11,10 @@ import shutil
 from statistics import mean
 
 from gpss_runner import TEMPLATE
-from part1_models import H2_M1, H2_M2, H2_P, SEEDS, load_trace, make_experiments
+from part1_models import (
+    H2_M1, H2_M2, H2_P, PRECISION_LENGTHS, SEEDS, load_trace, make_experiments,
+    review_experiments, trace_with_original_precision,
+)
 from part2 import CAPACITY, canonical_scenarios, paired_scenarios, render_model
 
 
@@ -186,10 +189,11 @@ def p2_export():
     return export_procedure("ExportResults", ("Case_Name", "Replication_Index", "Native_Rate"), fields)
 
 
-def p1_commands(cases, repeat_max, checkpoints):
+def p1_commands(cases, repeat_max, checkpoints, *, review=False):
     cmds = []
     for case in cases:
-        for rep in range(min(repeat_max, case.replicates)):
+        repetitions = min(repeat_max, case.replicates)
+        for rep in range(repetitions):
             cmds += [
                 f"  /* {case.name} run {rep+1} */",
                 do("RMULT " + ",".join(str(seed) for seed in SEEDS[rep])),
@@ -204,7 +208,7 @@ def p1_commands(cases, repeat_max, checkpoints):
                 for i, (count, capacity) in enumerate(zip(case.channels, case.waiting_places, strict=True), 1)
             ]
             elapsed = 0
-            if not rep and checkpoints:
+            if checkpoints and (not rep or review):
                 for n in case.checkpoints:
                     cmds.extend([
                         do(f"START {n-elapsed},NP"),
@@ -213,10 +217,20 @@ def p1_commands(cases, repeat_max, checkpoints):
                     elapsed = n
             if case.warmup > elapsed:
                 cmds.append(do(f"START {case.warmup-elapsed},NP"))
-            cmds.extend([
-                do("RESET"), do(f"START {case.observations},NP"),
-                f'  File_Code = ExportResults("{case.name}",{rep+1},0);',
-            ])
+            cmds.append(do("RESET"))
+            if review and case.family == "flow" and case.incoming != "uniform":
+                elapsed = 0
+                for size in PRECISION_LENGTHS:
+                    cmds.append(do(f"START {size-elapsed},NP"))
+                    cmds.append(f'  File_Code = ExportResults("precision_{case.name}",{rep+1},{size});')
+                    if size == case.observations:
+                        cmds.append(f'  File_Code = ExportResults("{case.name}",{rep+1},0);')
+                    elapsed = size
+            else:
+                cmds.extend([
+                    do(f"START {case.observations},NP"),
+                    f'  File_Code = ExportResults("{case.name}",{rep+1},0);',
+                ])
     return cmds
 
 
@@ -304,9 +318,9 @@ def paired_native_rates(path: Path, population: int) -> dict[str, float]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("part", choices=("part1", "part2"))
+    parser.add_argument("part", choices=("part1", "part1-review", "part2"))
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--repetitions", type=int, default=3)
+    parser.add_argument("--repetitions", type=int)
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--no-checkpoints", action="store_true")
     parser.add_argument("--warmup", type=int, default=25000)
@@ -315,11 +329,16 @@ def main():
     pairing.add_argument("--paired", type=float)
     pairing.add_argument("--paired-from", type=Path, help="Measured GPSS CSV for the closed network")
     args = parser.parse_args()
-    if not 1 <= args.repetitions <= len(SEEDS):
+    repetitions = args.repetitions if args.repetitions is not None else (5 if args.part == "part1-review" else 3)
+    if not 1 <= repetitions <= len(SEEDS):
         parser.error("repetitions is out of range")
-    if args.part == "part1":
+    if args.part in {"part1", "part1-review"}:
         trace, _ = load_trace()
         cases = make_experiments(mean(trace))
+        review = args.part == "part1-review"
+        if review:
+            cases = review_experiments(cases)
+            trace = trace_with_original_precision()
         for channels in dict.fromkeys(case.channels for case in cases):
             selected = [
                 case for case in cases if case.channels == channels
@@ -328,7 +347,9 @@ def main():
             if selected:
                 name = "system_" + "_".join(map(str, channels))
                 print(stage(args.destination, name, p1_model(channels, trace), p1_export(channels),
-                            HEADER_1, p1_commands(selected, args.repetitions, not args.no_checkpoints)))
+                            HEADER_1, p1_commands(
+                                selected, repetitions, not args.no_checkpoints, review=review,
+                            )))
     else:
         base, threshold = canonical_scenarios()
         if args.paired_from:
@@ -339,7 +360,7 @@ def main():
         cases = [case for case in base if not args.case or case.name in args.case]
         if cases:
             print(stage(args.destination, "network", p2_model(args.warmup, args.duration), p2_export(),
-                        HEADER_2,p2_commands(cases, args.repetitions)))
+                        HEADER_2, p2_commands(cases, repetitions)))
 
 
 if __name__ == "__main__":

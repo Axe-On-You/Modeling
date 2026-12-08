@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 from dataclasses import replace
 import json
+from math import sqrt
 from pathlib import Path
 import re
-from statistics import mean
+from statistics import mean, stdev
 
 from native_campaign import HEADER_1
 from native_metrics import campaign_rows, count, number
-from part1_models import OUT, load_trace, make_experiments
+from part1_models import OUT, PRECISION_LENGTHS, load_trace, make_experiments, review_experiments
 from part1_simulation import BASELINE_MARKOV, stability_check, summarize, write_csv
 
 LABELLED_TERMINATE = re.compile(r"^\s*(DONE\d+|LOST\d+)\s+\d+\s+TERMINATE\s+(\d+)")
@@ -102,16 +104,21 @@ def paths_for(case):
                   if path.suffix.lower() in {".txt", ".gpr"})
 
 
-def parse_campaign(path_list, cases):
-    measured, transition, known = [], [], set()
+def parse_campaign(path_list, cases, *, review=False):
+    measured, transition, precision, known = [], [], [], set()
     for row in campaign_rows(path_list, HEADER_1):
-        case = cases[row["case"]]
+        name = row["case"]
+        precision_record = name.startswith("precision_")
+        case = cases[name.removeprefix("precision_")]
         checkpoint = count(row, "checkpoint")
         rep = count(row, "replication")
-        key = case.name, rep, checkpoint
+        key = name, rep, checkpoint
         if not 1 <= rep <= case.replicates or key in known:
             raise ValueError(f"{key}: invalid or duplicate GPSS repeat")
-        if checkpoint and (rep != 1 or checkpoint not in case.checkpoints):
+        if precision_record:
+            if not review or case.family != "flow" or case.incoming == "uniform" or checkpoint not in PRECISION_LENGTHS:
+                raise ValueError(f"{key}: invalid precision checkpoint")
+        elif checkpoint and (checkpoint not in case.checkpoints or (not review and rep != 1)):
             raise ValueError(f"{key}: invalid GPSS checkpoint")
         known.add(key)
         duration = number(row, "duration")
@@ -129,7 +136,7 @@ def parse_campaign(path_list, cases):
                        if wait and positive else 0.0)
         value = {
             "case": case.name,
-            "checkpoint" if checkpoint else "replicate": checkpoint or rep,
+            "replicate": rep,
             "count": outcomes, "lost": lost, "served": served, "duration": duration,
             "busy": number(row, "busy"), "throughput": served / duration,
             "loss_probability": lost / outcomes, "queue_length": number(row, "queue_length"),
@@ -138,8 +145,57 @@ def parse_campaign(path_list, cases):
             "stay": stay, "stay_sd": stay_sd, "stay_cv": stay_sd / stay if stay else 0.0,
             "max_waiting": count(row, "max_waiting"),
         }
-        (transition if checkpoint else measured).append(value)
-    return measured, transition, known
+        if checkpoint:
+            value["checkpoint"] = checkpoint
+        if precision_record:
+            precision.append(value)
+        elif checkpoint:
+            transition.append(value)
+        else:
+            measured.append(value)
+    return measured, transition, precision, known
+
+
+def transition_means(rows):
+    checkpoints = defaultdict(list)
+    for row in rows:
+        checkpoints[row["checkpoint"]].append(row)
+    return [
+        {"checkpoint": checkpoint,
+         **{key: mean(row[key] for row in runs) for key in ("wait", "loss_probability")}}
+        for checkpoint, runs in sorted(checkpoints.items())
+    ]
+
+
+def precision_summary(rows):
+    sizes = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        sizes[row["case"]][row["checkpoint"]].append(row)
+    result = {}
+    for name, observations in sizes.items():
+        intervals = {}
+        for size, runs in sorted(observations.items()):
+            if len(runs) != 5:
+                raise ValueError(f"{name}/{size}: expected five independent runs")
+            interval = {}
+            for metric in ("wait", "stay", "loss_probability"):
+                values = [row[metric] for row in runs]
+                center = mean(values)
+                halfwidth = 2.776 * stdev(values) / sqrt(len(values))
+                interval[metric] = {"mean": center, "ci95_halfwidth": halfwidth}
+            intervals[size] = interval
+        if list(intervals) != list(PRECISION_LENGTHS):
+            raise ValueError(f"{name}: precision checkpoints missing")
+        acceptable = [
+            all(interval[field]["ci95_halfwidth"] <= .05 * interval[field]["mean"]
+                for field in ("wait", "stay")) and interval["loss_probability"]["ci95_halfwidth"] <= .005
+            for interval in intervals.values()
+        ]
+        result[name] = {
+            "minimum_observed": next((size for i, size in enumerate(intervals) if all(acceptable[i:])), None),
+            "observations": intervals,
+        }
+    return result
 
 
 def main() -> None:
@@ -150,7 +206,25 @@ def main() -> None:
     trace, _ = load_trace()
     cases = {case.name: case for case in make_experiments(mean(trace))}
     campaigns = args.campaign or sorted((OUT / "raw" / "campaign").glob("*.csv"))
-    measured, transition, campaign_keys = parse_campaign(campaigns, cases)
+    measured, transition, _, campaign_keys = parse_campaign(campaigns, cases)
+    precision = []
+    review_file = OUT / "raw" / "review.csv"
+    if review_file.is_file():
+        revised = {case.name: case for case in review_experiments(list(cases.values()))}
+        updated, checkpoints, precision, keys = parse_campaign([review_file], revised, review=True)
+        for case in revised.values():
+            for repeat in range(1, case.replicates + 1):
+                if any((case.name, repeat, size) not in keys for size in (*case.checkpoints, 0)):
+                    raise ValueError(f"{case.name}: review campaign is missing repeat {repeat}")
+        for case in revised.values():
+            paired = case.family == "flow" and case.incoming != "uniform"
+            if paired and any((f"precision_{case.name}", rep, size) not in keys
+                              for rep in range(1, 6) for size in PRECISION_LENGTHS):
+                raise ValueError(f"{case.name}: precision campaign is incomplete")
+        measured = [row for row in measured if row["case"] not in revised] + updated
+        transition = [row for row in transition if row["case"] not in revised] + checkpoints
+        campaign_keys = {key for key in campaign_keys if key[0] not in revised} | keys
+        cases.update(revised)
     rejected = []
     for case in cases.values():
         files = paths_for(case)
@@ -173,7 +247,7 @@ def main() -> None:
             continue
         check_count = len(checkpoints)
         transition.extend(
-            {"case": case.name, "checkpoint": n, **row}
+            {"case": case.name, "checkpoint": n, "replicate": 1, **row}
             for n, row in zip(checkpoints, rows[:check_count], strict=True)
             if (case.name, 1, n) not in campaign_keys
         )
@@ -192,16 +266,17 @@ def main() -> None:
     for case in cases.values():
         replicates = sum(row["case"] == case.name for row in measured)
         if replicates:
-            checkpoints = tuple(row["checkpoint"] for row in transition if row["case"] == case.name)
+            checkpoints = tuple(sorted({row["checkpoint"] for row in transition if row["case"] == case.name}))
             selected_cases.append(replace(case, replicates=replicates, checkpoints=checkpoints))
     summary = summarize(selected_cases, measured)
     result = {
         "engine": "GPSS World Student",
         "markov": BASELINE_MARKOV,
         "experiments": summary,
+        "precision": precision_summary(precision),
         "stability": {
             case.name: stability_check(
-                case, [row for row in transition if row["case"] == case.name],
+                case, transition_means(row for row in transition if row["case"] == case.name),
                 summary[case.name]["metrics"]
             )
             for case in selected_cases if case.checkpoints

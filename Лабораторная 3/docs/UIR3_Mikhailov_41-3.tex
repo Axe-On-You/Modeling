@@ -47,6 +47,7 @@
 \linespread{1.05}
 \raggedbottom
 \setcounter{tocdepth}{2}
+\setcounter{secnumdepth}{0}
 \setlength{\emergencystretch}{2em}
 \tolerance=3000
 \lstdefinestyle{mypython}{language=Python,basicstyle=\ttfamily\scriptsize,
@@ -98,7 +99,8 @@
 {\small\setlength{\parskip}{0pt}\tableofcontents}
 \newpage
 
-\section{Цель и постановка работы}
+\section{Введение}
+\subsection{Цель работы}
 
 Цель работы — исследовать характеристики систем и сетей массового
 обслуживания методом дискретно-событийного моделирования.
@@ -108,7 +110,7 @@
 и сравнили замкнутую и разомкнутую сети при равном потоке
 на границе сети.
 
-\section{Метод измерения}
+\subsection{Метод измерения}
 
 Модельное время измеряется в секундах. В GPSS World транзакт
 представляет заявку, а событие переводит её между узлами и фазами
@@ -137,13 +139,14 @@
 в \href{https://github.com/Axe-On-You/Modeling}{репозитории
 «Моделирование» на GitHub}, в папке «Лабораторная 3».
 
+\clearpage
 \input{part1.tex}
+\clearpage
 \input{part2.tex}
-\input{evidence.tex}
-\input{conclusions.tex}
 
 \clearpage
 \appendix
+\setcounter{secnumdepth}{2}
 \section{Листинги моделей GPSS World}
 
 \lstset{language={},basicstyle=\ttfamily\fontsize{7.5}{9}\selectfont,
@@ -156,5 +159,28 @@
 
 \subsection{Разомкнутая модель сети M3}
 \lstinputlisting{../models/part2/open.gpss}
+
+\subsection{Смена закона обслуживания в У2}
+
+Этот фрагмент используется в сериях замкнутой и разомкнутой сетей.
+Значения \texttt{X\$Law} 0, 1 и 2 задают экспоненциальное,
+эрланговское и гиперэкспоненциальное обслуживание.
+
+\begin{lstlisting}
+                TEST E X$Law,0,NodeU2Option
+                ADVANCE (Exponential(3,0,2.5))
+                TRANSFER ,N2Done
+NodeU2Option    TEST E X$Law,1,NodeU2H2
+                ADVANCE (Exponential(3,0,1.25))
+                ADVANCE (Exponential(3,0,1.25))
+                TRANSFER ,N2Done
+NodeU2H2        TEST L (Uniform(7,0,1)),0.1127016654,N2Fast
+                ADVANCE (Exponential(3,0,11.0912291828))
+                TRANSFER ,N2Done
+N2Fast          ADVANCE (Exponential(3,0,1.4087708172))
+N2Done          LEAVE StoreU2
+                TABULATE Visit2
+                TRANSFER ,NodeU1
+\end{lstlisting}
 
 \end{document}
